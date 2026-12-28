@@ -13,6 +13,7 @@ st.set_page_config(
 )
 
 APP_DIR = Path(__file__).resolve().parent
+MODEL_PATH = APP_DIR / "decision.pkl"
 
 FEATURE_ORDER = [
     "no_of_dependents",
@@ -31,19 +32,18 @@ st.markdown(
     """
     <style>
         .stApp {
-            background: radial-gradient(circle at 15% 10%, #172554 0%, #0f172a 48%, #070b14 100%);
+            background: radial-gradient(circle at 12% 8%, #1e3a8a 0%, #0f172a 48%, #060911 100%);
             color: #f8fafc;
         }
         .hero-card {
-            padding: 1.6rem 1.85rem;
+            padding: 1.6rem 1.9rem;
             border-radius: 20px;
-            background: linear-gradient(135deg, rgba(59, 130, 246, 0.22), rgba(16, 185, 129, 0.14));
-            border: 1px solid rgba(148, 163, 184, 0.28);
-            backdrop-filter: blur(10px);
+            background: linear-gradient(135deg, rgba(59, 130, 246, 0.24), rgba(16, 185, 129, 0.14));
+            border: 1px solid rgba(148, 163, 184, 0.3);
             margin-bottom: 1.25rem;
         }
         .verdict-box {
-            padding: 1.75rem;
+            padding: 1.8rem;
             border-radius: 20px;
             text-align: center;
             margin-bottom: 1rem;
@@ -51,15 +51,15 @@ st.markdown(
         .verdict-approved {
             background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(5, 150, 105, 0.12));
             border: 1.5px solid #34d399;
-            box-shadow: 0 0 32px rgba(16, 185, 129, 0.25);
+            box-shadow: 0 0 34px rgba(16, 185, 129, 0.26);
         }
         .verdict-rejected {
             background: linear-gradient(135deg, rgba(239, 68, 68, 0.28), rgba(185, 28, 28, 0.12));
             border: 1.5px solid #f87171;
-            box-shadow: 0 0 32px rgba(239, 68, 68, 0.25);
+            box-shadow: 0 0 34px rgba(239, 68, 68, 0.26);
         }
         .verdict-title {
-            font-size: 2.1rem;
+            font-size: 2.15rem;
             font-weight: 800;
             margin: 0.25rem 0;
         }
@@ -73,59 +73,57 @@ st.markdown(
 )
 
 
-def find_model_candidates(base_dir: Path) -> list[Path]:
-    preferred = [
-        base_dir / "decisionl.pkl",
-        base_dir / "decision.pkl",
-        base_dir / "decision (1).pkl",
-        base_dir / "model.pkl",
-    ]
-    found = [p for p in preferred if p.is_file()]
-    for p in sorted(base_dir.rglob("*.pkl")):
-        if p.is_file() and p not in found:
-            found.append(p)
-    return found
-
-
 def _unwrap_estimator(obj):
     if isinstance(obj, dict):
         for key in ("model", "estimator", "pipeline", "clf"):
-            if hasattr(obj.get(key), "predict"):
-                return obj[key]
+            candidate = obj.get(key)
+            if hasattr(candidate, "predict"):
+                return candidate
     return obj
 
 
 @st.cache_resource
-def load_model(base_dir: Path):
-    candidates = find_model_candidates(base_dir)
-    errors = []
+def load_model(path: Path):
+    if not path.is_file():
+        nearby = sorted(p.name for p in path.parent.iterdir() if p.is_file())
+        return None, (
+            f"Missing `decision.pkl` at `{path}`.\n"
+            f"Files in `{path.parent}`: {nearby}"
+        )
 
-    for path in candidates:
+    try:
+        with path.open("rb") as f:
+            raw = pickle.load(f)
+    except Exception as pickle_err:
         try:
-            with path.open("rb") as f:
-                raw = pickle.load(f)
-        except Exception as p_err:
-            try:
-                raw = joblib.load(path)
-            except Exception as j_err:
-                errors.append(f"{path.name}: pickle={p_err} | joblib={j_err}")
-                continue
+            raw = joblib.load(path)
+        except Exception as joblib_err:
+            return None, (
+                f"Failed to load `decision.pkl` "
+                f"(pickle: {pickle_err} | joblib: {joblib_err})"
+            )
 
-        estimator = _unwrap_estimator(raw)
-        if hasattr(estimator, "predict"):
-            return estimator, path, None
-
-    repo_files = sorted(
-        str(p.relative_to(base_dir))
-        for p in base_dir.rglob("*")
-        if p.is_file() and ".git" not in p.parts
-    )
-    msg = "\n".join(errors) if errors else "No compatible `.pkl` model found."
-    return None, None, f"{msg}\n\nFiles in {base_dir}: {repo_files[:30]}"
+    estimator = _unwrap_estimator(raw)
+    if not hasattr(estimator, "predict"):
+        return None, "`decision.pkl` does not contain a valid scikit-learn estimator."
+    return estimator, None
 
 
 def normalize_label(val) -> str:
     return str(val).strip().lower()
+
+
+def play_effect(is_approved: bool, confidence: float, mode: str):
+    if mode == "Silent":
+        return
+    if is_approved:
+        if mode == "Balloons + Toast":
+            st.balloons()
+        st.toast(f"Loan Approved ({confidence * 100:.1f}% confidence)", icon="🎉")
+    else:
+        if mode == "Balloons + Toast":
+            st.snow()
+        st.toast(f"Loan Rejected ({confidence * 100:.1f}% confidence)", icon="⚠️")
 
 
 st.markdown(
@@ -133,21 +131,22 @@ st.markdown(
     <div class="hero-card">
         <h1 style="margin:0; font-size:2.15rem;">🏦 Loan Approval Predictor</h1>
         <p style="margin:0.35rem 0 0; color:#cbd5e1;">
-            Decision Tree classifier (<code>decisionl.pkl</code>) with live confidence scoring & visual effects.
+            Interactive Decision Tree UI (<code>decision.pkl</code>) with live confidence & prediction effects.
         </p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-model, model_path, err = load_model(APP_DIR)
-if err or model is None:
-    st.error("Missing or unreadable `decisionl.pkl` model file.")
-    st.code(err)
-    st.info("Place `decisionl.pkl` in the same GitHub folder as `app.py`, commit it, and reboot the app.")
+model, load_error = load_model(MODEL_PATH)
+if load_error or model is None:
+    st.error("Model could not be loaded.")
+    st.code(load_error)
+    st.info(
+        "Put `decision.pkl`, `app.py`, and `requirements.txt` in the same folder "
+        "(and push `decision.pkl` to the deployed GitHub branch), then reboot the app."
+    )
     st.stop()
-
-st.caption(f"Loaded model: `{model_path.relative_to(APP_DIR)}`")
 
 # Sidebar inputs
 st.sidebar.header("Applicant Profile")
@@ -155,11 +154,11 @@ no_of_dependents = st.sidebar.slider("Dependents", min_value=0, max_value=10, va
 education_label = st.sidebar.selectbox("Education", ["Graduate", "Not Graduate"])
 self_employed_label = st.sidebar.selectbox("Self Employed", ["No", "Yes"])
 
-# Verify these match your training encoder if your notebook used opposite labels.
+# Adjust if your training notebook used inverse binary encoding.
 education_val = 1 if education_label == "Graduate" else 0
 self_employed_val = 1 if self_employed_label == "Yes" else 0
 
-st.sidebar.header("Income & Loan")
+st.sidebar.header("Income & Credit")
 income_annum = st.sidebar.number_input(
     "Annual Income", min_value=0, max_value=100_000_000, value=4_500_000, step=100_000
 )
@@ -182,7 +181,11 @@ bank_asset_value = st.sidebar.number_input(
     "Bank Asset Value", min_value=0, max_value=200_000_000, value=2_500_000, step=250_000
 )
 
-effect_mode = st.sidebar.selectbox("Effects Mode", ["Balloons + Toast", "Toast Only", "Silent"])
+effect_mode = st.sidebar.selectbox(
+    "Prediction Effects",
+    ["Balloons + Toast", "Toast Only", "Silent"],
+    index=0,
+)
 
 row = {
     "no_of_dependents": int(no_of_dependents),
@@ -210,20 +213,20 @@ total_assets = (
     + luxury_assets_value
     + bank_asset_value
 )
-lti = (loan_amount / income_annum) if income_annum > 0 else np.inf
+lti_ratio = (loan_amount / income_annum) if income_annum > 0 else np.inf
 
-k1, k2, k3, k4 = st.columns(4)
-k1.metric("Annual Income", f"{income_annum:,.0f}")
-k2.metric("Loan Amount", f"{loan_amount:,.0f}")
-k3.metric("Total Assets", f"{total_assets:,.0f}")
-k4.metric("Loan / Income", "∞" if np.isinf(lti) else f"{lti:.2f}x")
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Annual Income", f"{income_annum:,.0f}")
+m2.metric("Loan Amount", f"{loan_amount:,.0f}")
+m3.metric("Total Assets", f"{total_assets:,.0f}")
+m4.metric("Loan / Income", "∞" if np.isinf(lti_ratio) else f"{lti_ratio:.2f}x")
 
 left, right = st.columns([1.15, 1], gap="large")
 
 with left:
     st.subheader("Input Feature Vector")
-    st.dataframe(X, use_container_width=True, hide_index=True)
-    replay_effect = st.button("✨ Replay Prediction Effect", use_container_width=True)
+    st.dataframe(X, width="stretch", hide_index=True)
+    replay_clicked = st.button("✨ Replay Prediction Effect", width="stretch")
 
 with right:
     st.subheader("Live Verdict & Confidence")
@@ -257,30 +260,34 @@ with right:
             unsafe_allow_html=True,
         )
 
-        st.progress(min(max(approve_prob, 0.0), 1.0), text=f"Approved: {approve_prob * 100:.1f}%")
-        st.progress(min(max(reject_prob, 0.0), 1.0), text=f"Rejected: {reject_prob * 100:.1f}%")
+        st.progress(
+            min(max(approve_prob, 0.0), 1.0),
+            text=f"Approved: {approve_prob * 100:.1f}%",
+        )
+        st.progress(
+            min(max(reject_prob, 0.0), 1.0),
+            text=f"Rejected: {reject_prob * 100:.1f}%",
+        )
 
-        state_sig = f"{badge}_{round(confidence, 3)}"
+        verdict_sig = f"{badge}_{round(confidence, 4)}"
         prev_sig = st.session_state.get("prev_verdict_sig")
-        should_play = replay_effect or (prev_sig is not None and prev_sig != state_sig)
-        st.session_state["prev_verdict_sig"] = state_sig
+        if replay_clicked or (prev_sig is not None and prev_sig != verdict_sig):
+            play_effect(is_approved, confidence, effect_mode)
+        st.session_state["prev_verdict_sig"] = verdict_sig
 
-        if should_play and effect_mode != "Silent":
-            if is_approved:
-                if effect_mode == "Balloons + Toast":
-                    st.balloons()
-                st.toast(f"Approved ({confidence * 100:.1f}% confidence)", icon="🎉")
-            else:
-                st.toast(f"Rejected ({confidence * 100:.1f}% confidence)", icon="⚠️")
-
-    except Exception as e:
-        st.error(f"Prediction failed: {e}")
+    except Exception as pred_err:
+        st.error(f"Prediction failed: {pred_err}")
 
 if hasattr(model, "feature_importances_"):
-    with st.expander("🌲 Feature Importances"):
+    with st.expander("🌲 Decision Tree Feature Importances"):
         imp_df = (
-            pd.DataFrame({"Feature": expected_cols, "Importance": model.feature_importances_})
+            pd.DataFrame(
+                {
+                    "Feature": expected_cols,
+                    "Importance": model.feature_importances_,
+                }
+            )
             .sort_values("Importance", ascending=False)
             .reset_index(drop=True)
         )
-        st.bar_chart(imp_df.set_index("Feature"))
+        st.bar_chart(imp_df.set_index("Feature"), width="stretch")
