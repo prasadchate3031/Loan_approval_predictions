@@ -1,8 +1,8 @@
-import pickle
-import time
 from pathlib import Path
+import pickle
+import joblib
+import numpy as np
 import pandas as pd
-import sklearn
 import streamlit as st
 
 st.set_page_config(
@@ -12,71 +12,61 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
+MODEL_PATH = Path(__file__).resolve().parent / "decision.pkl"
+
+FEATURE_ORDER = [
+    "no_of_dependents",
+    "education",
+    "self_employed",
+    "income_annum",
+    "loan_amount",
+    "cibil_score",
+    "residential_assets_value",
+    "commercial_assets_value",
+    "luxury_assets_value",
+    "bank_asset_value",
+]
+
 st.markdown(
     """
     <style>
-        .hero {
-            background: linear-gradient(135deg, #0b132b 0%, #1c2541 55%, #2563eb 100%);
-            padding: 1.8rem 2.1rem;
-            border-radius: 18px;
-            color: #ffffff;
-            margin-bottom: 1.5rem;
-            box-shadow: 0 14px 30px rgba(11, 19, 43, 0.22);
+        .stApp {
+            background: radial-gradient(circle at top left, #0f172a 0%, #111827 55%, #090d16 100%);
+            color: #f8fafc;
         }
-        .hero h1 { margin: 0; font-size: 2.05rem; font-weight: 700; letter-spacing: -0.02em; }
-        .hero p { margin: 0.45rem 0 0; opacity: 0.9; font-size: 1rem; }
-
-        @keyframes pulseRing {
-            0% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.55); }
-            70% { box-shadow: 0 0 0 14px rgba(37, 99, 235, 0); }
-            100% { box-shadow: 0 0 0 0 rgba(37, 99, 235, 0); }
-        }
-        @keyframes cardReveal {
-            0% { opacity: 0; transform: translateY(14px) scale(0.97); }
-            65% { opacity: 1; transform: translateY(-3px) scale(1.01); }
-            100% { opacity: 1; transform: translateY(0) scale(1); }
-        }
-        @keyframes shakeReject {
-            0%, 100% { transform: translateX(0); }
-            20% { transform: translateX(-7px); }
-            40% { transform: translateX(7px); }
-            60% { transform: translateX(-5px); }
-            80% { transform: translateX(5px); }
-        }
-
-        div.stButton > button[kind="primary"] {
-            width: 100%;
-            padding: 0.8rem 1.25rem;
-            font-size: 1.05rem;
-            font-weight: 600;
-            border-radius: 12px;
-            animation: pulseRing 2.2s infinite;
-            transition: transform 0.15s ease, filter 0.15s ease;
-        }
-        div.stButton > button[kind="primary"]:hover {
-            transform: translateY(-2px);
-            filter: brightness(1.06);
-        }
-        div.stButton > button[kind="primary"]:active {
-            transform: scale(0.97);
-        }
-
-        .verdict-card {
+        .hero-box {
             padding: 1.5rem 1.75rem;
-            border-radius: 16px;
-            margin-top: 1rem;
+            border-radius: 18px;
+            background: linear-gradient(135deg, rgba(37, 99, 235, 0.22), rgba(16, 185, 129, 0.14));
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            margin-bottom: 1.25rem;
+        }
+        .verdict-card {
+            padding: 1.6rem;
+            border-radius: 18px;
+            text-align: center;
+            margin-bottom: 1rem;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
         }
         .verdict-approved {
-            background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
-            border: 2px solid #10b981;
-            color: #065f46;
-            animation: cardReveal 0.5s ease-out;
+            background: linear-gradient(135deg, rgba(16, 185, 129, 0.25), rgba(5, 150, 105, 0.12));
+            border: 1.5px solid #34d399;
+            box-shadow: 0 0 28px rgba(16, 185, 129, 0.22);
         }
         .verdict-rejected {
-            background: linear-gradient(135deg, #fef2f2 0%, #fee2e2 100%);
-            border: 2px solid #ef4444;
-            color: #991b1b;
-            animation: cardReveal 0.45s ease-out, shakeReject 0.4s ease-in-out 0.15s;
+            background: linear-gradient(135deg, rgba(239, 68, 68, 0.25), rgba(185, 28, 28, 0.12));
+            border: 1.5px solid #f87171;
+            box-shadow: 0 0 28px rgba(239, 68, 68, 0.22);
+        }
+        .verdict-title {
+            font-size: 2rem;
+            font-weight: 800;
+            letter-spacing: 0.02em;
+            margin: 0.25rem 0;
+        }
+        .verdict-sub {
+            font-size: 1rem;
+            opacity: 0.9;
         }
     </style>
     """,
@@ -85,133 +75,181 @@ st.markdown(
 
 
 @st.cache_resource
-def load_model(path: str):
-    with open(path, "rb") as f:
-        return pickle.load(f)
+def load_model(path: Path):
+    if not path.exists():
+        return None, f"Missing `decision.pkl` at: `{path}`"
+    try:
+        with path.open("rb") as f:
+            return pickle.load(f), None
+    except Exception as p_err:
+        try:
+            return joblib.load(path), None
+        except Exception as j_err:
+            return None, f"Could not load `decision.pkl` (pickle: {p_err} | joblib: {j_err})"
+
+
+def normalize_label(val) -> str:
+    return str(val).strip().lower()
 
 
 st.markdown(
     """
-    <div class="hero">
-        <h1>🏦 Loan Approval Predictor</h1>
-        <p>Interactive Decision Tree classifier UI with live confidence &amp; prediction effects</p>
+    <div class="hero-box">
+        <h1 style="margin:0; font-size:2.1rem;">🏦 Loan Approval Predictor</h1>
+        <p style="margin:0.35rem 0 0; color:#cbd5e1;">
+            Interactive Decision Tree classifier (<code>decision.pkl</code>) with live confidence scoring & prediction effects.
+        </p>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-model_file = Path("model.pkl") if Path("model.pkl").exists() else Path("decision.pkl")
-if not model_file.exists():
-    st.error("Place `model.pkl` next to `app.py` before running the app.")
+model, err = load_model(MODEL_PATH)
+if err:
+    st.error(err)
     st.stop()
 
-try:
-    model = load_model(str(model_file))
-except Exception as exc:
-    st.error(f"Failed to load `{model_file.name}`: {exc}")
-    st.info(
-        f"Runtime scikit-learn is `{sklearn.__version__}`, while this pickle expects `1.6.1`. "
-        "Pin `scikit-learn==1.6.1` in `requirements.txt` (with Python 3.11/3.12) and clear cache & reboot."
-    )
-    st.stop()
+# Sidebar inputs
+st.sidebar.header("Applicant & Asset Inputs")
+st.sidebar.caption("Adjust values to see live predictions.")
 
-with st.sidebar:
-    st.header("Model Details")
-    st.write(f"**File:** `{model_file.name}`")
-    st.write(f"**Runtime sklearn:** `{sklearn.__version__}`")
-    st.write(f"**Saved sklearn:** `{getattr(model, '_sklearn_version', 'unknown')}`")
-    st.divider()
-    st.subheader("Encoding Mapping")
-    st.caption("Adjust if your training pipeline used opposite numeric codes.")
-    grad_code = st.number_input("Graduate", value=1, step=1)
-    non_grad_code = st.number_input("Not Graduate", value=0, step=1)
-    emp_yes_code = st.number_input("Self-Employed: Yes", value=1, step=1)
-    emp_no_code = st.number_input("Self-Employed: No", value=0, step=1)
-    effect_mode = st.selectbox("Click Effect", ["Balloons + Toast", "Snow + Toast", "Toast Only"])
+no_of_dependents = st.sidebar.slider("Dependents", min_value=0, max_value=10, value=1)
 
-with st.form("prediction_form"):
-    left, right = st.columns(2, gap="large")
+education_label = st.sidebar.selectbox("Education", ["Graduate", "Not Graduate"])
+self_employed_label = st.sidebar.selectbox("Self Employed", ["No", "Yes"])
 
-    with left:
-        st.subheader("Applicant Profile")
-        no_of_dependents = st.number_input("Dependents", min_value=0, max_value=20, value=2, step=1)
-        education = st.selectbox("Education", ["Graduate", "Not Graduate"])
-        self_employed = st.selectbox("Self Employed", ["No", "Yes"])
-        income_annum = st.number_input("Annual Income", min_value=0.0, value=8000000.0, step=100000.0)
-        loan_amount = st.number_input("Loan Amount", min_value=0.0, value=20000000.0, step=100000.0)
-        cibil_score = st.slider("CIBIL Score", min_value=300, max_value=900, value=750, step=1)
+# Note: If your model was trained with LabelEncoder/OrdinalEncoder, verify these mappings.
+education_val = 1 if education_label == "Graduate" else 0
+self_employed_val = 1 if self_employed_label == "Yes" else 0
 
-    with right:
-        st.subheader("Asset Valuation")
-        residential_assets_value = st.number_input(
-            "Residential Assets", min_value=0.0, value=5000000.0, step=100000.0
-        )
-        commercial_assets_value = st.number_input(
-            "Commercial Assets", min_value=0.0, value=2000000.0, step=100000.0
-        )
-        luxury_assets_value = st.number_input(
-            "Luxury Assets", min_value=0.0, value=1500000.0, step=100000.0
-        )
-        bank_asset_value = st.number_input(
-            "Bank Assets", min_value=0.0, value=3000000.0, step=100000.0
-        )
+income_annum = st.sidebar.number_input(
+    "Annual Income", min_value=0, max_value=100_000_000, value=4_500_000, step=100_000
+)
+loan_amount = st.sidebar.number_input(
+    "Loan Amount", min_value=0, max_value=200_000_000, value=12_000_000, step=250_000
+)
+cibil_score = st.sidebar.slider("CIBIL Score", min_value=300, max_value=900, value=750, step=5)
 
-    predict_clicked = st.form_submit_button("⚡ Predict Loan Status", type="primary")
+st.sidebar.subheader("Assets Valuation")
+residential_assets_value = st.sidebar.number_input(
+    "Residential Assets Value", min_value=0, max_value=200_000_000, value=5_000_000, step=250_000
+)
+commercial_assets_value = st.sidebar.number_input(
+    "Commercial Assets Value", min_value=0, max_value=200_000_000, value=2_000_000, step=250_000
+)
+luxury_assets_value = st.sidebar.number_input(
+    "Luxury Assets Value", min_value=0, max_value=200_000_000, value=1_500_000, step=250_000
+)
+bank_asset_value = st.sidebar.number_input(
+    "Bank Asset Value", min_value=0, max_value=200_000_000, value=2_500_000, step=250_000
+)
 
-if predict_clicked:
-    progress = st.progress(0, text="Scoring applicant profile...")
-    for pct in (35, 75, 100):
-        time.sleep(0.08)
-        progress.progress(pct, text="Running decision tree...")
+effect_mode = st.sidebar.selectbox(
+    "Prediction Effect",
+    ["Balloons + Toast", "Toast Only", "Silent"],
+    index=0,
+)
 
-    row = {
-        "no_of_dependents": no_of_dependents,
-        "education": grad_code if education == "Graduate" else non_grad_code,
-        "self_employed": emp_yes_code if self_employed == "Yes" else emp_no_code,
-        "income_annum": income_annum,
-        "loan_amount": loan_amount,
-        "cibil_score": cibil_score,
-        "residential_assets_value": residential_assets_value,
-        "commercial_assets_value": commercial_assets_value,
-        "luxury_assets_value": luxury_assets_value,
-        "bank_asset_value": bank_asset_value,
-    }
-    columns = list(getattr(model, "feature_names_in_", row.keys()))
-    X = pd.DataFrame([[row[c] for c in columns]], columns=columns)
+row = {
+    "no_of_dependents": int(no_of_dependents),
+    "education": int(education_val),
+    "self_employed": int(self_employed_val),
+    "income_annum": float(income_annum),
+    "loan_amount": float(loan_amount),
+    "cibil_score": float(cibil_score),
+    "residential_assets_value": float(residential_assets_value),
+    "commercial_assets_value": float(commercial_assets_value),
+    "luxury_assets_value": float(luxury_assets_value),
+    "bank_asset_value": float(bank_asset_value),
+}
 
-    raw_pred = str(model.predict(X)[0]).strip()
-    proba = model.predict_proba(X)[0] if hasattr(model, "predict_proba") else None
-    progress.empty()
+X = pd.DataFrame([row])
+expected_cols = list(getattr(model, "feature_names_in_", FEATURE_ORDER))
+for col in expected_cols:
+    if col not in X.columns:
+        X[col] = 0.0
+X = X[expected_cols]
 
-    st.toast(f"Decision: {raw_pred}", icon="🏦")
+total_assets = (
+    residential_assets_value
+    + commercial_assets_value
+    + luxury_assets_value
+    + bank_asset_value
+)
+lti_ratio = (loan_amount / income_annum) if income_annum > 0 else np.inf
 
-    if raw_pred.lower() == "approved":
-        if effect_mode == "Balloons + Toast":
-            st.balloons()
-        elif effect_mode == "Snow + Toast":
-            st.snow()
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Annual Income", f"{income_annum:,.0f}")
+m2.metric("Loan Amount", f"{loan_amount:,.0f}")
+m3.metric("Total Assets", f"{total_assets:,.0f}")
+m4.metric("Loan-to-Income", "∞" if np.isinf(lti_ratio) else f"{lti_ratio:.2f}x")
+
+left, right = st.columns([1.15, 1], gap="large")
+
+with left:
+    st.subheader("Model Input Matrix")
+    st.dataframe(X, use_container_width=True, hide_index=True)
+    trigger_effect = st.button("✨ Celebrate / Trigger Effect", use_container_width=True)
+
+with right:
+    st.subheader("Live Verdict & Confidence")
+    try:
+        pred = model.predict(X)[0]
+        pred_norm = normalize_label(pred)
+        is_approved = pred_norm in {"approved", "1", "true", "yes", "y"}
+
+        classes = list(getattr(model, "classes_", []))
+        if hasattr(model, "predict_proba"):
+            probs = np.asarray(model.predict_proba(X)[0], dtype=float)
+            prob_map = {normalize_label(c): float(p) for c, p in zip(classes, probs)}
+            approve_prob = prob_map.get("approved", 1.0 if is_approved else 0.0)
+            reject_prob = prob_map.get("rejected", 1.0 - approve_prob)
+            confidence = approve_prob if is_approved else reject_prob
+        else:
+            approve_prob = 1.0 if is_approved else 0.0
+            reject_prob = 1.0 - approve_prob
+            confidence = 1.0
+
+        card_cls = "verdict-approved" if is_approved else "verdict-rejected"
+        badge = "✅ APPROVED" if is_approved else "❌ REJECTED"
         st.markdown(
-            """
-            <div class="verdict-card verdict-approved">
-                <h3>✅ Loan Approved</h3>
-                <p>The decision tree classifies this application as <strong>Approved</strong>.</p>
+            f"""
+            <div class="verdict-card {card_cls}">
+                <div class="verdict-sub">Decision Tree Prediction</div>
+                <div class="verdict-title">{badge}</div>
+                <div class="verdict-sub">Confidence: <strong>{confidence * 100:.1f}%</strong></div>
             </div>
             """,
             unsafe_allow_html=True,
         )
-    else:
-        st.markdown(
-            """
-            <div class="verdict-card verdict-rejected">
-                <h3>❌ Loan Rejected</h3>
-                <p>The decision tree classifies this application as <strong>Rejected</strong>.</p>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
 
-    if proba is not None and hasattr(model, "classes_"):
-        st.markdown("#### Class Probabilities")
-        cols = st.columns(len(model.classes_))
-        for i, (label, score) in enumerate(zip(model.classes_, proba)):
-            cols[i].metric(str(label).strip(), f"{score * 100:.1f}%")
+        st.progress(min(max(approve_prob, 0.0), 1.0), text=f"Approved probability: {approve_prob * 100:.1f}%")
+        st.progress(min(max(reject_prob, 0.0), 1.0), text=f"Rejected probability: {reject_prob * 100:.1f}%")
+
+        # Trigger effects on verdict change or button click
+        state_key = f"{badge}_{round(confidence, 3)}"
+        prev_key = st.session_state.get("last_verdict_state")
+        should_animate = trigger_effect or (prev_key is not None and prev_key != state_key)
+        st.session_state["last_verdict_state"] = state_key
+
+        if should_animate and effect_mode != "Silent":
+            if is_approved:
+                if effect_mode == "Balloons + Toast":
+                    st.balloons()
+                st.toast(f"Loan Approved ({confidence * 100:.1f}% confidence)", icon="🎉")
+            else:
+                st.toast(f"Loan Rejected ({confidence * 100:.1f}% confidence)", icon="⚠️")
+
+    except Exception as e:
+        st.error(f"Prediction failed: {e}")
+
+if hasattr(model, "feature_importances_"):
+    with st.expander("🌲 Decision Tree Feature Importances"):
+        imp_df = (
+            pd.DataFrame(
+                {"Feature": expected_cols, "Importance": model.feature_importances_}
+            )
+            .sort_values("Importance", ascending=False)
+            .reset_index(drop=True)
+        )
+        st.bar_chart(imp_df.set_index("Feature"))
